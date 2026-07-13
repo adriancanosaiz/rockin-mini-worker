@@ -1,0 +1,19 @@
+# dependencies
+node_modules/
+
+# environment
+.env
+
+# local database (generated data — never commit)
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# OS / editor
+.DS_Store
+*.log
+
+# tooling metadata (session plans, etc.)
+.zcode/
