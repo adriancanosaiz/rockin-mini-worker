@@ -1,5 +1,5 @@
 {
-  "name": "rokin-mini-worker",
+  "name": "rockin-mini-worker",
   "version": "1.0.0",
   "description": "Mini-worker end-to-end: sync → store → tool (AI Automation / Integration Engineer take-home)",
   "type": "module",

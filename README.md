@@ -1,4 +1,4 @@
-# rokin-mini-worker
+# rockin-mini-worker
 
 Un mini-worker end-to-end que sigue el patrón **`sync → store → tool`**. Trae los
 repositorios de un usuario de GitHub a un almacén local SQLite (de forma
@@ -246,7 +246,7 @@ Añade a `claude_desktop_config.json`:
 ```json
 {
   "mcpServers": {
-    "rokin-mini-worker": {
+    "rockin-mini-worker": {
       "command": "node",
       "args": ["--env-file=.env", "--no-warnings", "src/index.ts", "mcp"],
       "cwd": "/ruta/absoluta/a/rokin-prueba-tecnica"

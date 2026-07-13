@@ -18,7 +18,7 @@ import { getTopRepos, GetTopReposInput } from "./tool.ts";
 
 export function createServer(store: Store): McpServer {
   const server = new McpServer(
-    { name: "rokin-mini-worker", version: "1.0.0" },
+    { name: "rockin-mini-worker", version: "1.0.0" },
     { capabilities: { tools: {} } },
   );
 
