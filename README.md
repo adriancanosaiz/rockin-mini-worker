@@ -206,7 +206,36 @@ the honest state of this project on each:
 
 ---
 
-## Connect the MCP tool to a client (Claude Desktop)
+## Connect the MCP tool to a client
+
+There are two easy ways to drive the tool from an MCP client. Either one proves
+the same thing — an external agent discovering and calling `getTopRepos`.
+
+### Option A — MCP Inspector (no install, fastest)
+
+The Inspector is a dev GUI that speaks the MCP protocol to your server. It
+launches with `npx`, so nothing to install permanently. Pin to `0.14.0`, which
+is a stable release; some newer versions have a `/register` endpoint mismatch
+across Node releases.
+
+```bash
+npx @modelcontextprotocol/inspector@0.14.0 node --env-file=.env --no-warnings src/index.ts mcp
+```
+
+1. It prints a local URL (e.g. `http://localhost:5173/...`) — open it.
+2. If the form is empty, fill it manually:
+   - **Transport Type:** `STDIO`
+   - **Command:** `node`
+   - **Arguments:** `--env-file=.env --no-warnings src/index.ts mcp`
+3. Press **Connect**.
+4. Go to **Tools** → you'll see `getTopRepos`.
+5. Select it, pass `{ "limit": 5 }`, press **Run Tool**.
+6. The response panel shows the JSON with the top 5 repos + `lastSyncAt`.
+
+> Needs a populated store: run `npm run sync` first, or you'll get
+> `status: "empty"` (which is the honest empty case by design).
+
+### Option B — Claude Desktop
 
 Add to `claude_desktop_config.json`:
 
