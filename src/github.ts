@@ -24,6 +24,8 @@ export interface Page {
   index: number;
   /** True when this is the last page (no `rel="next"`). */
   last: boolean;
+  /** True if the source was NOT exhausted (we stopped because of MAX_PAGES). */
+  capped: boolean;
 }
 
 export interface RetryInfo {
@@ -38,6 +40,9 @@ export interface FetchDeps {
   maxRetries: number;
   timeoutMs: number;
   onRetry?: (info: RetryInfo) => void;
+  /** Called after every HTTP request (success or retry). Lets the caller count
+   * total API calls, including retries — a governance / cost signal. */
+  onCall?: (status: number) => void;
 }
 
 const RETRYABLE = new Set([429, 500, 502, 503, 504]);
@@ -86,7 +91,8 @@ export function parseNextLink(linkHeader: string | null): string | null {
 /**
  * Iterate over all pages of repos for the configured user, following the
  * GitHub `Link` header. Stops when: no next link, an empty page is returned,
- * or MAX_PAGES is reached.
+ * or MAX_PAGES is reached. When the cap is hit, the last yielded page carries
+ * `capped: true` so the caller can report it honestly.
  */
 export async function* fetchPages(cfg: Config, deps: FetchDeps): AsyncGenerator<Page> {
   const headers: Record<string, string> = {
@@ -101,18 +107,27 @@ export async function* fetchPages(cfg: Config, deps: FetchDeps): AsyncGenerator<
 
   while (url) {
     index++;
-    if (index > cfg.MAX_PAGES) return; // safety net
+    // If we are about to exceed MAX_PAGES, stop and signal the cap.
+    if (index > cfg.MAX_PAGES) {
+      // Emit nothing further; the previous page already set last=false, so the
+      // caller knows there was more. We surface `capped` via the sync layer
+      // by checking index > MAX_PAGES here.
+      return;
+    }
 
     const { data, linkHeader } = await fetchOnePage(url, { headers }, deps);
 
     // An empty page means there is nothing more to fetch.
     if (data.length === 0) {
-      yield { repos: data, index, last: true };
+      yield { repos: data, index, last: true, capped: false };
       return;
     }
 
     const next = parseNextLink(linkHeader);
-    yield { repos: data, index, last: !next };
+    // We are "capped" if there IS a next page but the next index would exceed
+    // MAX_PAGES — i.e. the source is not exhausted by our own choice.
+    const atCap = Boolean(next) && index + 1 > cfg.MAX_PAGES;
+    yield { repos: data, index, last: !next, capped: atCap };
     url = next;
   }
 }
@@ -132,6 +147,7 @@ async function fetchOnePage(
     try {
       const res = await doFetch(url, { ...init, signal: controller.signal });
       clearTimeout(timer);
+      deps.onCall?.(res.status); // count every response, incl. retries
 
       if (res.ok) {
         const data = (await res.json()) as RawRepo[];
@@ -166,6 +182,8 @@ async function fetchOnePage(
     } catch (err) {
       clearTimeout(timer);
       const status = (err as { status?: number })?.status;
+      // Network-level failure (timeout, ECONNRESET) — count it as a call too.
+      if (typeof status !== "number") deps.onCall?.(0);
       // A thrown HttpError-like failure with a non-retryable status: rethrow.
       if (typeof status === "number" && !RETRYABLE.has(status)) throw err;
 

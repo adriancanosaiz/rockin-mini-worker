@@ -63,6 +63,7 @@ test("fetchPages follows Link rel=next across pages then stops", async () => {
   assert.equal(pages.length, 2);
   assert.equal(pages[0].index, 1);
   assert.equal(pages[0].last, false);
+  assert.equal(pages[0].capped, false, "page 1 must not be capped");
   assert.equal(pages[1].index, 2);
   assert.equal(pages[1].last, true);
   assert.equal(calls.length, 2);
@@ -77,9 +78,10 @@ test("fetchPages stops on empty page", async () => {
   assert.equal(pages.length, 1);
   assert.equal(pages[0].repos.length, 0);
   assert.equal(pages[0].last, true);
+  assert.equal(pages[0].capped, false, "empty source is not a cap");
 });
 
-test("fetchPages honors MAX_PAGES cap", async () => {
+test("fetchPages honors MAX_PAGES cap and flags capped on the last page", async () => {
   // Every page points to "next" — would loop forever without the cap.
   const fetchImpl: FetchLike = async (input) => {
     const url = String(input);
@@ -94,4 +96,21 @@ test("fetchPages honors MAX_PAGES cap", async () => {
     pages.push(p);
   }
   assert.equal(pages.length, 3, "should stop at MAX_PAGES");
+  // The last page saw a `next` but we chose to stop → capped.
+  assert.equal(pages[pages.length - 1].capped, true, "last page must be flagged capped");
+});
+
+test("fetchPages counts every HTTP response via onCall (incl. retries)", async () => {
+  const statuses: number[] = [];
+  let n = 0;
+  const fetchImpl: FetchLike = async () => {
+    n++;
+    // First attempt returns 503 (retryable), second 200.
+    if (n === 1) return new Response("{}", { status: 503 });
+    return new Response(JSON.stringify([{ id: 1 }]), { status: 200 });
+  };
+  for await (const _ of fetchPages(cfg(), { fetchImpl, maxRetries: 2, timeoutMs: 1000, onCall: (s) => statuses.push(s) })) {
+    void _;
+  }
+  assert.deepEqual(statuses, [503, 200], "onCall should fire once per response incl. retry");
 });

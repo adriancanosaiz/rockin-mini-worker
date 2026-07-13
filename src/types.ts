@@ -47,14 +47,28 @@ export interface UpsertResult {
   unchanged: number;
 }
 
-/** Structured result of a full sync run. Logged and printed. */
+/**
+ * Structured result of a full sync run. Logged and printed.
+ *
+ * Field set mirrors the take-home spec's canonical summary:
+ *   fetched · inserted · updated · skipped · errors · apiCalls · durationMs · capped
+ */
 export interface SyncSummary {
   user: string;
   pages: number;
-  fetched: number; // total raw repos seen across pages
+  /** Total HTTP requests made, including retries (governance / cost signal). */
+  apiCalls: number;
+  /** Total raw repos seen across pages. */
+  fetched: number;
   inserted: number;
   updated: number;
   unchanged: number;
+  /** Repos skipped during normalization (invalid / filtered out). */
+  skipped: number;
+  /** Non-fatal errors encountered (a repo failed but the sync continued). */
+  errors: number;
+  /** True if MAX_PAGES was reached before the source was exhausted. */
+  capped: boolean;
   startedAt: string; // ISO 8601
   finishedAt: string; // ISO 8601
   durationMs: number;

@@ -9,8 +9,7 @@
   "scripts": {
     "sync": "node --env-file=.env --no-warnings src/index.ts sync",
     "mcp": "node --env-file=.env --no-warnings src/index.ts mcp",
-    "tool": "node --env-file=.env --no-warnings src/index.ts tool getTopRepos --limit 5",
-    "tool:args": "node --env-file=.env --no-warnings src/index.ts tool",
+    "tool": "node --env-file=.env --no-warnings src/index.ts tool",
     "test": "node --no-warnings --test tests/*.test.ts"
   },
   "dependencies": {

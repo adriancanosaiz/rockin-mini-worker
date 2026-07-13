@@ -41,10 +41,18 @@ async function syncCmd(): Promise<void> {
     const summary = await runSync(cfg, { store });
     // Human-readable line on stdout; detailed JSON log went to stderr.
     process.stdout.write(
-      `Synced ${summary.fetched} repos for "${summary.user}" across ${summary.pages} page(s): ` +
-        `${summary.inserted} inserted, ${summary.updated} updated, ${summary.unchanged} unchanged ` +
-        `in ${summary.durationMs} ms.\n`,
+      `Synced ${summary.fetched} repos for "${summary.user}" across ${summary.pages} page(s) ` +
+        `(${summary.apiCalls} API call${summary.apiCalls === 1 ? "" : "s"}): ` +
+        `${summary.inserted} inserted, ${summary.updated} updated, ${summary.unchanged} unchanged` +
+        (summary.skipped ? `, ${summary.skipped} skipped` : "") +
+        ` in ${summary.durationMs} ms.\n`,
     );
+    if (summary.capped) {
+      process.stdout.write(
+        `⚠ Capped at MAX_PAGES=${cfg.MAX_PAGES}: the source had more pages. ` +
+          `Increase MAX_PAGES or re-run later.\n`,
+      );
+    }
   } finally {
     store.close();
   }
@@ -81,7 +89,11 @@ async function toolCmd(args: string[]): Promise<void> {
   }
 }
 
-/** Parse `--key value` pairs into an object. Values coerced to number if numeric. */
+/**
+ * Parse `--key value` pairs into an object. Values coerced to number if numeric.
+ * Supports negative numbers as values (e.g. `--limit -1`), which naive parsers
+ * misread as flags because they start with `-`.
+ */
 function parseFlags(flags: string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (let i = 0; i < flags.length; i++) {
@@ -89,7 +101,8 @@ function parseFlags(flags: string[]): Record<string, unknown> {
     if (f.startsWith("--")) {
       const key = f.slice(2);
       const value = flags[i + 1];
-      out[key] = /^\d+$/.test(value) ? Number(value) : value;
+      // Accept any number, including negatives, as the value.
+      out[key] = /^-?\d+$/.test(value) ? Number(value) : value;
       i++;
     }
   }
@@ -100,10 +113,9 @@ function printUsage(): void {
   process.stderr.write(
     [
       "Usage:",
-      "  npm run sync                          Fetch & persist repos from GitHub",
-      "  npm run mcp                           Start the MCP server (stdio)",
-      "  npm run tool                          getTopRepos (default limit=10)",
-      "  npm run tool:args getTopRepos --limit 5   Custom tool call",
+      "  npm run sync                                      Fetch & persist repos from GitHub",
+      "  npm run mcp                                       Start the MCP server (stdio)",
+      "  npm run tool -- getTopRepos --limit 5             Query top repos (limit 1–50)",
       "",
     ].join("\n"),
   );
