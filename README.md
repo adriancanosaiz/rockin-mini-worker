@@ -1,243 +1,247 @@
 # rokin-mini-worker
 
-A mini end-to-end worker following the **`sync → store → tool`** pattern. It pulls a
-GitHub user's repositories into a local SQLite store (idempotently) and exposes a
-read-only tool over MCP so an agent can query what was persisted — without ever
-touching the network.
+Un mini-worker end-to-end que sigue el patrón **`sync → store → tool`**. Trae los
+repositorios de un usuario de GitHub a un almacén local SQLite (de forma
+idempotente) y expone una tool de solo lectura sobre MCP para que un agente pueda
+consultar lo persistido — sin tocar la red en ningún momento.
 
-> Built for the AI Automation / Integration Engineer take-home. The goal is a
-> small, honest, well-reasoned flow — not a large one.
+> Construido para la prueba técnica de AI Automation / Integration Engineer. El
+> objetivo es un flujo pequeño, honesto y bien razonado — no uno grande.
 
 ---
 
-## Quick start (< 5 min)
+## Arranque rápido (< 5 min)
 
-**Requirements:** Node ≥ 22 (developed on Node 23, which runs TypeScript natively —
-no build step). On macOS, installing `better-sqlite3` needs the Xcode Command Line
-Tools (`xcode-select --install`); prebuilt binaries cover Node 23 so no compile
-is normally needed.
+**Requisitos:** Node ≥ 22 (desarrollado en Node 23, que ejecuta TypeScript de
+forma nativa — sin paso de build). En macOS, instalar `better-sqlite3` necesita
+las Command Line Tools de Xcode (`xcode-select --install`); los binarios
+precompilados cubren Node 23, así que normalmente no hace falta compilar.
 
 ```bash
-# 1. Install
+# 1. Instalar
 npm install
 
-# 2. Configure
+# 2. Configurar
 cp .env.example .env
-#   put a GitHub token in GH_TOKEN (classic PAT, scope "public_repo" is enough)
+#   pon un token de GitHub en GH_TOKEN (PAT clásico, el scope "public_repo" basta)
 #   https://github.com/settings/tokens
 
-# 3. Sync (fetch + persist, idempotent)
+# 3. Sincronizar (fetch + persistencia, idempotente)
 npm run sync
 
-# 4. Query the store
-npm run tool                     # getTopRepos, default limit 10
-npm run tool:args getTopRepos --limit 5
+# 4. Consultar el almacén
+npm run tool -- getTopRepos --limit 5
 
-# 5. Expose the tool to an agent via MCP (stdio)
+# 5. Exponer la tool a un agente vía MCP (stdio)
 npm run mcp
 
 # 6. Tests
 npm test
 ```
 
-That's it. No build, no compiled output, no Docker.
+Eso es todo. Sin build, sin salida compilada, sin Docker.
 
 ---
 
-## Architecture
+## Arquitectura
 
 ```
-┌──────────┐   fetch + paginate   ┌─────────┐   upsert (idempotent)   ┌────────┐
-│ GitHub   │ ───────────────────► │  sync   │ ──────────────────────► │ SQLite │
-│ REST API │   retry 429/5xx      │  (CLI)  │   atomic transaction    │ (store)│
-└──────────┘   auth: Bearer       └─────────┘                          └────┬───┘
-                                                                            │ read
+┌──────────┐   fetch + paginar      ┌─────────┐   upsert (idempotente)   ┌────────┐
+│ GitHub   │ ────────────────────► │  sync   │ ──────────────────────► │ SQLite │
+│ REST API │   retry 429/5xx       │  (CLI)  │   transacción atómica   │ (store)│
+└──────────┘   auth: Bearer        └─────────┘                          └────┬───┘
+                                                                            │ lectura
                                                               ┌─────────────┴──────┐
-                                                              │  tool / MCP server │ ◄── agent
+                                                              │  tool / MCP server │ ◄── agente
                                                               │  getTopRepos()     │
                                                               └────────────────────┘
 ```
 
-**Three deliberately separated pieces:**
+**Tres piezas deliberadamente separadas:**
 
-| Piece | What | Why separate |
-|-------|------|--------------|
-| **sync** (CLI) | Pages GitHub, normalizes, upserts into SQLite. Writes. | Slow, networked, rate-limited — a job you run periodically (or via cron), not on every question. |
-| **store** (SQLite) | The single source of truth. | Decouples write cadence from read cadence. |
-| **tool / MCP** (stdio) | `getTopRepos({limit?})`, **read-only**. | The agent queries the local store in ms, never burns the API rate limit, never writes. |
+| Pieza | Qué hace | Por qué separada |
+|-------|----------|------------------|
+| **sync** (CLI) | Página GitHub, normaliza, hace upsert en SQLite. Escribe. | Lenta, con red y rate-limit — es un job que ejecutas periódicamente (o vía cron), no en cada pregunta. |
+| **store** (SQLite) | La única fuente de verdad. | Desacopla la cadencia de escritura de la de lectura. |
+| **tool / MCP** (stdio) | `getTopRepos({limit?})`, **solo lectura**. | El agente consulta el almacén local en ms, nunca consume el rate-limit de la API, nunca escribe. |
 
-> The spec asked for "a tool that **queries only what was persisted**." Sync is
-> deliberately **not** exposed as a tool to the agent — that keeps the read/write
-> boundary clean and stops an agent from triggering expensive network calls.
+> El spec pide "una tool que **consulta solo lo persistido**". Por diseño, sync
+> **no** se expone como tool al agente — eso mantiene limpia la frontera
+> lectura/escritura y evita que un agente dispare llamadas de red costosas.
 
-### Project layout
+### Estructura del proyecto
 
 ```
 src/
-  config.ts    env validation (zod); loadConfig (needs GH_TOKEN) vs loadReadonlyConfig (tool/mcp)
-  types.ts     domain models (Repo, SyncSummary, GetTopReposResult) — not GitHub's payload
-  http.ts      fetchJson() with retry/backoff (retries 429/5xx + network; never 401/403/404)
-  github.ts    client: Bearer auth, pagination via Link header, normalizeRepo()
-  store.ts     better-sqlite3: schema, upsertRepos (atomic + change-detected), getTopRepos, lastSyncAt
-  sync.ts      orchestration: paginate → normalize → upsert → structured summary
-  tool.ts      getTopRepos with zod-validated input + honest empty/stale cases
-  mcp.ts       MCP server (stdio) registering getTopRepos
+  config.ts    validación de env (zod); loadConfig (necesita GH_TOKEN) vs loadReadonlyConfig (tool/mcp)
+  types.ts     modelos de dominio (Repo, SyncSummary, GetTopReposResult) — no el payload de GitHub
+  http.ts      fetchJson() con retry/backoff (reintenta 429/5xx + red; nunca 401/403/404)
+  github.ts    cliente: auth Bearer, paginación por cabecera Link, normalizeRepo()
+  store.ts     better-sqlite3: schema, upsertRepos (atómico + con detección de cambios), getTopRepos, lastSyncAt
+  sync.ts      orquestación: paginar → normalizar → upsert → resumen estructurado
+  tool.ts      getTopRepos con input validado por zod + casos vacío/stale honestos
+  mcp.ts       servidor MCP (stdio) que registra getTopRepos
   index.ts     CLI: sync | mcp | tool
 tests/
-  http.test.ts       retry policy (retries 429/503/network, not 401/404; honors Retry-After)
-  github.test.ts     Link-header pagination, MAX_PAGES cap, empty-page stop
-  store.test.ts      idempotency (2nd sync = all unchanged), UPDATE path, atomicity, top-N
-  normalize.test.ts  raw payload → domain model (nulls, booleans, snake→camel)
-  tool.test.ts       empty/ok results, input validation, defaults
+  http.test.ts       política de retry (reintenta 429/503/red, no 401/404; respeta Retry-After)
+  github.test.ts     paginación por cabecera Link, tope MAX_PAGES, parada en página vacía
+  store.test.ts      idempotencia (2º sync = todo unchanged), camino UPDATE, atomicidad, top-N
+  normalize.test.ts  payload crudo → modelo de dominio (nulls, booleanos, snake→camel)
+  tool.test.ts       resultados empty/ok, validación de input, defaults
 ```
 
 ---
 
-## How each requirement is satisfied
+## Cómo se cumple cada requisito
 
-| Requirement | How | Verify |
-|-------------|-----|--------|
-| **Auth via env vars** | `GH_TOKEN` read by `loadConfig()`, sent as `Authorization: Bearer`. | `npm run sync` fails clearly without it. |
-| **Full pagination** | `fetchPages()` follows GitHub's `Link: rel="next"` header until exhausted or `MAX_PAGES`. | sync log shows `pages: 2` for a user with >100 repos. |
-| **Honest error handling** | Retry 429/500/502/503/504 + network errors with exponential backoff + jitter; honor `Retry-After`. **Never retry** 401/403/404. | `tests/http.test.ts`. |
-| **Idempotent persistence** | `upsertRepos()` keyed on GitHub's numeric `id` (natural key). A row is written **only if a tracked field changed**; the whole batch runs in one transaction. | Run `npm run sync` twice → 2nd run reports `0 inserted, 0 updated, N unchanged`. |
-| **Structured summary (governance)** | `SyncSummary` reports `fetched · inserted · updated · unchanged · skipped · errors · apiCalls · capped`. | sync output + `SyncSummary` type. |
-| **Cap reporting** | If `MAX_PAGES` is hit, the summary carries `capped: true` and stdout warns. | `MAX_PAGES=1 npm run sync` → warning printed. |
-| **Reproducible UPDATE path** | See below. | `updated: 1` after mutating a row. |
-| **Tool input validated** | `zod`: `limit` is integer 1–50, default 10. Garbage → clear error. | `npm run tool -- getTopRepos --limit 999` → rejected. |
-| **Bounded JSON output** | `getTopRepos` returns a fixed shape: `{status, lastSyncAt, count, repos:[{name,fullName,stars,forks,language,pushedAt,htmlUrl}]}`. | `npm run tool`. |
-| **`lastSyncAt`** | Stored in `sync_meta`, returned on every tool call with `status:"ok"`. | tool output. |
-| **Honest empty case** | No sync yet → `{status:"empty", message:"...run sync...", repos:[]}`. | `rm -rf data && npm run tool`. |
+| Requisito | Cómo | Verificar |
+|-----------|------|-----------|
+| **Auth por variables de entorno** | `GH_TOKEN` leído por `loadConfig()`, enviado como `Authorization: Bearer`. | `npm run sync` falla con mensaje claro si falta. |
+| **Paginación completa** | `fetchPages()` sigue la cabecera `Link: rel="next"` de GitHub hasta agotar o llegar a `MAX_PAGES`. | el log de sync muestra `pages: 2` para un usuario con >100 repos. |
+| **Manejo honesto de errores** | Reintenta 429/500/502/503/504 + errores de red con backoff exponencial + jitter; respeta `Retry-After`. **Nunca reintenta** 401/403/404. | `tests/http.test.ts`. |
+| **Persistencia idempotente** | `upsertRepos()` con clave el `id` numérico de GitHub (clave natural). Una fila se escribe **solo si cambió un campo seguido**; el lote entero va en una transacción. | Ejecuta `npm run sync` dos veces → el 2º reporta `0 inserted, 0 updated, N unchanged`. |
+| **Resumen estructurado (gobernanza)** | `SyncSummary` reporta `fetched · inserted · updated · unchanged · skipped · errors · apiCalls · capped`. | salida de sync + tipo `SyncSummary`. |
+| **Reporte del cap** | Si se alcanza `MAX_PAGES`, el resumen lleva `capped: true` y stdout avisa. | `MAX_PAGES=1 npm run sync` → se imprime aviso. |
+| **Camino UPDATE reproducible** | Ver más abajo. | `updated: 1` tras mutar una fila. |
+| **Input de la tool validado** | `zod`: `limit` es entero 1–50, por defecto 10. Basura → error claro. | `npm run tool -- getTopRepos --limit 999` → rechazado. |
+| **Output JSON acotado** | `getTopRepos` devuelve una forma fija: `{status, lastSyncAt, count, repos:[{name,fullName,stars,forks,language,pushedAt,htmlUrl}]}`. | `npm run tool`. |
+| **`lastSyncAt`** | Guardado en `sync_meta`, devuelto en cada llamada con `status:"ok"`. | salida de la tool. |
+| **Caso vacío honesto** | Sin sync aún → `{status:"empty", message:"...run sync...", repos:[]}`. | `rm -rf data && npm run tool`. |
 
-### Demonstrating the UPDATE path
+### Demostrar el camino UPDATE
 
 ```bash
 npm run sync                                       # N inserted, 0 updated, 0 unchanged
 node -e "const D=require('better-sqlite3');const db=new D('./data/repos.db');\
 const r=db.prepare('SELECT id FROM repos ORDER BY id LIMIT 1').get();\
-db.prepare('UPDATE repos SET stars=999999 WHERE id=?').run(r.id);console.log('mutated',r.id)"
+db.prepare('UPDATE repos SET stars=999999 WHERE id=?').run(r.id);console.log('mutado',r.id)"
 npm run sync                                       # 0 inserted, 1 updated, N-1 unchanged
 ```
 
-The second sync detects that one row differs from GitHub and writes it back;
-everything else is untouched.
+El segundo sync detecta que una fila difiere de GitHub y la reescribe; el resto
+queda intacto.
 
 ---
 
-## Decisions & trade-offs
+## Decisiones y trade-offs
 
-**Why GitHub repos?** Reproducible with any token, no PII (commits/issues carry
-emails), real pagination via the `Link` header, and observable rate limits. The
-`id` is a clean natural key; `stargazers_count` gives an obvious "top" metric.
+**¿Por qué repos de GitHub?** Reproducible con cualquier token, sin PII (commits
+e issues llevan emails), paginación real vía cabecera `Link`, y rate-limits
+observables. El `id` es una clave natural limpia; `stargazers_count` da una
+métrica obvia para "top".
 
-**Why `better-sqlite3` over JSON or `node:sqlite`?** A single transaction gives
-atomicity / crash-safety almost for free — which is exactly what idempotency
-needs. JSON files would require a temp-file + rename dance and are where subtle
-bugs creep in. `node:sqlite` exists but is still experimental in Node 23 and
-requires a flag; `better-sqlite3` is mature, synchronous (no async noise), and
-has prebuilt binaries for Node 23.
+**¿Por qué `better-sqlite3` y no JSON o `node:sqlite`?** Una transacción da
+atomicidad / crash-safety casi gratis — justo lo que necesita la idempotencia. Un
+fichero JSON requeriría temp+rename y es donde se cuelan bugs sutiles.
+`node:sqlite` existe pero sigue siendo experimental en Node 23 y necesita un
+flag; `better-sqlite3` es maduro, síncrono (sin ruido async) y tiene binarios
+precompilados para Node 23.
 
-**Why Node-native TypeScript (no build)?** Node 22+ strips TypeScript types at
-runtime. That removes `tsx`, `ts-node`, a compile step, and source maps — fewer
-moving parts. The trade-off: only "erasable" TypeScript syntax is allowed (no
-parameter properties like `constructor(public x)`), which we follow.
+**¿Por qué TypeScript nativo de Node (sin build)?** Node 22+ elimina los tipos
+TypeScript en runtime. Eso quita `tsx`, `ts-node`, un paso de compilación y
+source maps — menos partes móviles. Trade-off: solo se permite sintaxis TS
+"erasable" (no parameter properties como `constructor(public x)`), restricción
+que cumplimos.
 
-**Why inject `fetch` in tests?** Deterministic retry tests without touching the
-network or a mock server. The same policy object powers both the test stubs and
-production.
+**¿Por qué inyectar `fetch` en los tests?** Tests de retry deterministas sin tocar
+la red ni levantar un mock server. El mismo objeto de política alimenta los stubs
+de test y producción.
 
-**Why a hand-written JSON schema for the tool input?** The schema is one optional
-integer. Deriving it from zod would add a `zod-to-json-schema` dependency for
-zero practical benefit here.
+**¿Por qué un JSON schema escrito a mano para el input de la tool?** El schema
+es un único entero opcional. Derivarlo de zod añadiría una dependencia
+`zod-to-json-schema` sin beneficio real aquí.
 
-**Why split `loadConfig` vs `loadReadonlyConfig`?** The tool/MCP path never calls
-GitHub, so it shouldn't require `GH_TOKEN`. Forcing it would make the MCP server
-unusable on a machine that only wants to read the store.
-
----
-
-## Governance
-
-The spec calls out security, privacy, and cost as a first-class axis. Here is
-the honest state of this project on each:
-
-- **Secrets & scopes (least privilege).** `GH_TOKEN` lives only in `.env`
-  (git-ignored, never committed) and is read via Node's `--env-file`. A classic
-  PAT with the `public_repo` scope is sufficient — no `repo` (private), no
-  `delete_repo`, no admin scopes. The read path (tool/MCP) doesn't read the
-  token at all (`loadReadonlyConfig`).
-- **PII.** Repositories expose no personal data beyond what's already public on
-  a GitHub profile (repo names, stars, primary language). We deliberately chose
-  repos over commits/issues precisely to avoid capturing emails and author
-  identities. No PII is stored or returned by the tool.
-- **Controlled cost / rate-limit etiquette.** The source is paginated
-  (`per_page=100`), capped by `MAX_PAGES` (default 50 → max 5000 repos per run).
-  Retries are bounded (`MAX_RETRIES=5`) with exponential backoff + jitter and
-  honor `Retry-After`. The sync reports `apiCalls` (total HTTP responses
-  including retries) so cost is auditable per run. The tool/MCP never calls the
-  API, so agent queries are free and unbounded.
-- **Auditing.** Every run emits structured JSON to stderr (per page, per retry,
-  and a `sync.done` line with the full `SyncSummary`). Upsert counts
-  (`inserted/updated/unchanged`) make every state change visible and
-  reproducible.
-- **Fallback / exit.** 401/403/404 fail immediately (no blind retries). A
-  page-level error aborts the whole run rather than persisting partial state —
-  the transaction is atomic, so the store either reflects a complete sync or
-  stays at the previous good state. `capped: true` in the summary signals when
-  the source had more data than we fetched.
+**¿Por qué separar `loadConfig` y `loadReadonlyConfig`?** La ruta tool/MCP nunca
+llama a GitHub, así que no debería requerir `GH_TOKEN`. Obligar a tenerlo
+haría el servidor MCP inutilizable en una máquina que solo quiere leer el
+almacén.
 
 ---
 
-## What I'd do with more time
+## Gobernanza
 
-- **Incremental sync with a watermark** (`updated_at` cursor) to avoid
-  re-fetching unchanged repos on every run. Skipped now because full re-sync is
-  cheap at this volume; it would matter at thousands of repos.
-- **Streaming upserts per page** instead of buffering the whole run in memory —
-  relevant if we scale to large orgs (e.g. `microsoft`).
-- **HTTP/SSE MCP transport** for remote / hosted agents, with auth on the
-  transport. Stdio is right for local clients today.
-- **Output schema for the tool** — the SDK supports declaring an `outputSchema`
-  so the agent knows the exact return shape; nice for stricter clients.
-- **CI** (GitHub Actions): typecheck + tests on push, and a nightly sync smoke
-  test against a fixture.
-- **Observability**: structured logs → a sink (OTel/Loki) and a `/healthz` on
-  the last successful `lastSyncAt` to alert on stale data.
+El spec señala seguridad, privacidad y coste como un eje de primera clase. Aquí
+está el estado honesto de este proyecto en cada uno:
+
+- **Secretos y scopes (mínimo privilegio).** `GH_TOKEN` vive solo en `.env`
+  (ignorado por git, nunca commiteado) y se lee vía `--env-file` nativo de Node.
+  Un PAT clásico con el scope `public_repo` es suficiente — sin `repo` (privado),
+  sin `delete_repo`, sin scopes de admin. La ruta de lectura (tool/MCP) no lee el
+  token en absoluto (`loadReadonlyConfig`).
+- **PII.** Los repositorios no exponen datos personales más allá de lo ya público
+  en un perfil de GitHub (nombres de repo, estrellas, lenguaje principal).
+  Elegimos repositorios frente a commits/issues precisamente para no capturar
+  emails ni identidades de autores. Ningún dato personal se almacena ni devuelve.
+- **Coste controlado / etiqueta de rate-limit.** La fuente se pagina
+  (`per_page=100`), con tope `MAX_PAGES` (por defecto 50 → máx 5000 repos por
+  ejecución). Los reintentos están acotados (`MAX_RETRIES=5`) con backoff
+  exponencial + jitter y respetan `Retry-After`. El sync reporta `apiCalls`
+  (respuestas HTTP totales, incluidos reintentos) para que el coste sea
+  auditable por ejecución. La tool/MCP nunca llama a la API, así que las
+  consultas del agente son gratis e ilimitadas.
+- **Auditoría.** Cada ejecución emite JSON estructurado a stderr (por página, por
+  reintento, y una línea `sync.done` con el `SyncSummary` completo). Los
+  contadores de upsert (`inserted/updated/unchanged`) hacen visible y
+  reproducible cada cambio de estado.
+- **Fallback / salida.** 401/403/404 fallan inmediatamente (sin reintentos a
+  ciegas). Un error a nivel de página aborta la ejecución entera en lugar de
+  persistir estado parcial — la transacción es atómica, así que el almacén
+  refleja o un sync completo o el estado previo bueno. `capped: true` en el
+  resumen señala cuando la fuente tenía más datos de los que obtuvimos.
 
 ---
 
-## Connect the MCP tool to a client
+## Qué haría con más tiempo
 
-There are two easy ways to drive the tool from an MCP client. Either one proves
-the same thing — an external agent discovering and calling `getTopRepos`.
+- **Sync incremental con watermark** (cursor de `updated_at`) para evitar
+  re-fetchear repos sin cambios en cada ejecución. Omitido ahora porque el
+  re-sync completo es barato a este volumen; importaría a miles de repos.
+- **Upserts en streaming por página** en lugar de bufferear toda la ejecución en
+  memoria — relevante si escalamos a orgs grandes (p. ej. `microsoft`).
+- **Transporte MCP HTTP/SSE** para agentes remotos / alojados, con auth en el
+  transporte. Stdio es lo correcto para clientes locales hoy.
+- **Output schema de la tool** — el SDK permite declarar un `outputSchema` para
+  que el agente conozca la forma exacta de la respuesta; útil para clientes más
+  estrictos.
+- **CI** (GitHub Actions): typecheck + tests en cada push, y un smoke test
+  nocturno de sync contra un fixture.
+- **Observabilidad**: logs estructurados → un sink (OTel/Loki) y un `/healthz`
+  sobre el último `lastSyncAt` para alertar de datos stale.
 
-### Option A — MCP Inspector (no install, fastest)
+---
 
-The Inspector is a dev GUI that speaks the MCP protocol to your server. It
-launches with `npx`, so nothing to install permanently. Pin to `0.14.0`, which
-is a stable release; some newer versions have a `/register` endpoint mismatch
-across Node releases.
+## Conectar la tool a un cliente MCP
+
+Hay dos formas fáciles de invocar la tool desde un cliente MCP. Ambas prueban lo
+mismo — un agente externo descubre y llama a `getTopRepos`.
+
+### Opción A — MCP Inspector (sin instalación, la más rápida)
+
+El Inspector es una GUI de desarrollo que habla el protocolo MCP con tu servidor.
+Se lanza con `npx`, así que nada que instalar permanentemente. Fija la versión
+`0.14.0`, que es estable; algunas versiones más nuevas tienen un desajuste del
+endpoint `/register` entre versiones de Node.
 
 ```bash
 npx @modelcontextprotocol/inspector@0.14.0 node --env-file=.env --no-warnings src/index.ts mcp
 ```
 
-1. It prints a local URL (e.g. `http://localhost:5173/...`) — open it.
-2. If the form is empty, fill it manually:
+1. Imprime una URL local (p. ej. `http://localhost:5173/...`) — ábrela.
+2. Si el formulario viene vacío, rellénalo a mano:
    - **Transport Type:** `STDIO`
    - **Command:** `node`
    - **Arguments:** `--env-file=.env --no-warnings src/index.ts mcp`
-3. Press **Connect**.
-4. Go to **Tools** → you'll see `getTopRepos`.
-5. Select it, pass `{ "limit": 5 }`, press **Run Tool**.
-6. The response panel shows the JSON with the top 5 repos + `lastSyncAt`.
+3. Pulsa **Connect**.
+4. Ve a **Tools** → verás `getTopRepos`.
+5. Selecciónalo, pasa `{ "limit": 5 }`, pulsa **Run Tool**.
+6. El panel de respuesta muestra el JSON con los 5 repos top + `lastSyncAt`.
 
-> Needs a populated store: run `npm run sync` first, or you'll get
-> `status: "empty"` (which is the honest empty case by design).
+> Necesita un almacén poblado: ejecuta `npm run sync` antes, o recibirás
+> `status: "empty"` (que es el caso vacío honesto por diseño).
 
-### Option B — Claude Desktop
+### Opción B — Claude Desktop
 
-Add to `claude_desktop_config.json`:
+Añade a `claude_desktop_config.json`:
 
 ```json
 {
@@ -245,33 +249,34 @@ Add to `claude_desktop_config.json`:
     "rokin-mini-worker": {
       "command": "node",
       "args": ["--env-file=.env", "--no-warnings", "src/index.ts", "mcp"],
-      "cwd": "/absolute/path/to/rokin-prueba-tecnica"
+      "cwd": "/ruta/absoluta/a/rokin-prueba-tecnica"
     }
   }
 }
 ```
 
-Then ask Claude: *"What are the top 5 repos by stars for the synced user?"* — it
-will call `getTopRepos` and answer from the local store.
+Luego pregunta a Claude: *"¿Cuáles son los 5 repos con más estrellas del usuario
+sincronizado?"* — llamará a `getTopRepos` y responderá desde el almacén local.
 
 ---
 
-## npm scripts
+## Scripts npm
 
-| Script | Action |
+| Script | Acción |
 |--------|--------|
-| `npm run sync` | Fetch + persist repos from GitHub (idempotent). |
-| `npm run mcp` | Start the MCP server over stdio. |
-| `npm run tool -- getTopRepos --limit 5` | Run `getTopRepos` locally and print JSON (limit 1–50). |
-| `npm test` | Run all tests (`node:test`). |
+| `npm run sync` | Fetch + persistir repos desde GitHub (idempotente). |
+| `npm run mcp` | Arrancar el servidor MCP por stdio. |
+| `npm run tool -- getTopRepos --limit 5` | Ejecutar `getTopRepos` en local e imprimir JSON (limit 1–50). |
+| `npm test` | Ejecutar todos los tests (`node:test`). |
 
 ---
 
-## Time spent
+## Tiempo dedicado
 
-Approximately **6–7 hours** of focused work: ~1h scoping/reading the spec and
-choosing the stack, ~3h implementation (http/github/store/sync/tool/mcp + tests),
-~1h verifying end-to-end against the real API and hardening (retry semantics,
-`capped`, `apiCalls`), and ~1–1.5h on documentation and the governance/decisions
-sections. Honest note: AI assistance compressed the typing, but the
-architecture decisions, scope cuts, and verification were manual.
+Aproximadamente **6–7 horas** de trabajo centrado: ~1h de scoping/lectura del
+spec y elección de stack, ~3h de implementación (http/github/store/sync/tool/mcp
++ tests), ~1h verificando end-to-end contra la API real y endureciendo
+(semántica de retry, `capped`, `apiCalls`), y ~1–1.5h en documentación y las
+secciones de gobernanza/decisiones. Nota honesta: la IA comprimió el tecleo,
+pero las decisiones de arquitectura, los recortes de alcance y la verificación
+fueron manuales.

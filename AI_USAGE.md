@@ -1,63 +1,68 @@
 # AI_USAGE
 
-How AI was used in this project, and — more importantly — what was genuinely
-human judgment.
+Cómo se usó la IA en este proyecto y — más importante — qué fue juicio
+genuinamente humano.
 
-## TL;DR
+## Resumen
 
-AI accelerated the **typing** (boilerplate, test cases, doc prose). The
-**decisions** — what to build, what to cut, what the natural key is, why the
-sync is not a tool — were mine. AI is the typewriter here, not the architect.
+La IA aceleró el **tecleo** (boilerplate, casos de test, prosa de docs). Las
+**decisiones** — qué construir, qué recortar, cuál es la clave natural, por qué
+sync no es una tool — fueron mías. Aquí la IA es la máquina de escribir, no la
+arquitecta.
 
-## What AI did
+## Qué hizo la IA
 
-- **Initial scaffolding**: generated `package.json`, `tsconfig.json`, and the
-  basic file layout after I described the target architecture.
-- **Test cases**: wrote the bulk of `tests/*.test.ts` (the retry matrix, the
-  idempotency assertions, the normalization edge cases) from a spec I provided.
-- **Boilerplate**: the zod schemas, the JSON-schema-for-input object, the CLI
-  flag parser, and the README copy.
-- **Mechanical fixes**: caught a couple of issues on review — e.g. Node 23's
-  type-stripping rejects TypeScript *parameter properties* (`constructor(public x)`),
-  which I refactored to explicit fields; and a `require()` call that doesn't work
-  in ESM, replaced with an `import`.
+- **Scaffolding inicial**: generó `package.json`, `tsconfig.json` y la estructura
+  básica de ficheros a partir de la arquitectura que le describí.
+- **Casos de test**: escribió la mayor parte de `tests/*.test.ts` (la matriz de
+  retry, las aserciones de idempotencia, los casos límite de normalización) a
+  partir de un spec que le di.
+- **Boilerplate**: los esquemas zod, el objeto JSON-schema para el input de la
+  tool, el parser de flags del CLI, y la prosa del README.
+- **Arreglos mecánicos**: al revisar cazó un par de problemas — p. ej. el
+  type-stripping de Node 23 rechaza las *parameter properties* de TypeScript
+  (`constructor(public x)`), que refactoricé a campos explícitos; y un `require()`
+  que no funciona en ESM, sustituido por un `import`.
 
-## What was human (the part that actually matters)
+## Qué fue humano (la parte que de verdad importa)
 
-These are the calls AI did **not** make. I made them, and I'm ready to defend
-them in the review:
+Estas son las decisiones que la IA **no** tomó. Las tomé yo, y estoy dispuesto a
+defenderlas en la revisión:
 
-1. **Choice of source and entity.** GitHub + repositories, not Shopify/commits.
-   Reasoning: reproducible with any token, no PII, real pagination via `Link`,
-   and a clean natural key (`id`) + obvious metric (`stargazers_count`).
-2. **`better-sqlite3` over JSON / `node:sqlite`.** JSON would need temp+rename
-   and is where idempotency bugs hide; `node:sqlite` is still flagged
-   experimental in Node 23. A single transaction = atomicity for free.
-3. **Node-native TypeScript, no build step.** Conscious choice to lean on
-   Node 23's type-stripping and drop `tsx`/`ts-node`/`dotenv`/`axios`. Trade-off
-   accepted: only erasable TS syntax is allowed.
-4. **Sync is a CLI job, not an MCP tool.** The spec says the tool should *query
-   only what was persisted*. Exposing sync to the agent would blur the read/write
-   boundary and let the agent trigger rate-limited network calls. Kept separate
-   on purpose.
-5. **Idempotency via change detection, not blind upsert.** `INSERT … ON
-   CONFLICT DO UPDATE` would be correct but silent. Comparing fields first lets
-   the summary distinguish `inserted / updated / unchanged`, which is what makes
-   the idempotency *visible* and the UPDATE path demonstrable.
-6. **`loadConfig` vs `loadReadonlyConfig`.** The tool/MCP path doesn't need
-   `GH_TOKEN`; requiring it would make the store unreadable on a query-only
-   machine. Split deliberately.
-7. **Scope cuts.** No incremental watermark sync, no HTTP/SSE transport, no ORM.
-   Each is documented in the README with the reason, not silently omitted.
-8. **Verification of every claim.** Ran the real sync three times (insert →
-   idempotent → forced UPDATE) and handshook the MCP server end-to-end. Nothing
-   here is "should work" — it ran.
+1. **Elección de fuente y entidad.** GitHub + repositorios, no Shopify/commits.
+   Razonamiento: reproducible con cualquier token, sin PII, paginación real vía
+   `Link`, y una clave natural limpia (`id`) + métrica obvia
+   (`stargazers_count`).
+2. **`better-sqlite3` frente a JSON / `node:sqlite`.** JSON necesitaría temp+rename
+   y es donde se esconden los bugs de idempotencia; `node:sqlite` sigue marcado
+   como experimental en Node 23. Una transacción = atomicidad gratis.
+3. **TypeScript nativo de Node, sin build.** Elección consciente de apoyarse en
+   el type-stripping de Node 23 y soltar `tsx`/`ts-node`/`dotenv`/`axios`.
+   Trade-off aceptado: solo se permite sintaxis TS "erasable".
+4. **Sync es un job CLI, no una tool MCP.** El spec dice que la tool debe
+   *consultar solo lo persistido*. Exponer sync al agente difuminaría la frontera
+   lectura/escritura y dejaría al agente disparar llamadas de red con rate-limit.
+   Mantenidas separadas a propósito.
+5. **Idempotencia vía detección de cambios, no upsert ciego.** `INSERT … ON
+   CONFLICT DO UPDATE` sería correcto pero silencioso. Comparar campos antes
+   permite que el resumen distinga `inserted / updated / unchanged`, que es lo que
+   hace la idempotencia *visible* y el camino UPDATE demostrable.
+6. **`loadConfig` vs `loadReadonlyConfig`.** La ruta tool/MCP no necesita
+   `GH_TOKEN`; exigirlo haría el almacén ilegible en una máquina de solo
+   consulta. Separadas deliberadamente.
+7. **Recortes de alcance.** Sin watermark de sync incremental, sin transporte
+   HTTP/SSE, sin ORM. Cada uno está documentado en el README con su razón, no
+   omitidos en silencio.
+8. **Verificación de cada claim.** Corrí el sync real tres veces (insertar →
+   idempotente → UPDATE forzado) y handshake del servidor MCP end-to-end. Nada
+   aquí es "debería funcionar" — funcionó.
 
-## How I worked with the AI
+## Cómo trabajé con la IA
 
-- I described the architecture and constraints first, then had the AI generate
-  code against that spec.
-- I reviewed every generated file before keeping it, and rejected/refactored
-  where it overreached (e.g. it proposed two parallel pagination implementations;
-  I collapsed them into one).
-- Tests were written alongside the code, not after, and run constantly.
+- Describí primero la arquitectura y las restricciones, y luego dejé que la IA
+  generara código contra ese spec.
+- Revisé cada fichero generado antes de quedármelo, y rechacé/refactoricé donde
+  se pasaba (p. ej. propuso dos implementaciones paralelas de paginación; las
+  colapsé en una).
+- Los tests se escribieron a la par que el código, no después, y se ejecutaron
+  constantemente.
