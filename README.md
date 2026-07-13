@@ -101,8 +101,10 @@ tests/
 | **Full pagination** | `fetchPages()` follows GitHub's `Link: rel="next"` header until exhausted or `MAX_PAGES`. | sync log shows `pages: 2` for a user with >100 repos. |
 | **Honest error handling** | Retry 429/500/502/503/504 + network errors with exponential backoff + jitter; honor `Retry-After`. **Never retry** 401/403/404. | `tests/http.test.ts`. |
 | **Idempotent persistence** | `upsertRepos()` keyed on GitHub's numeric `id` (natural key). A row is written **only if a tracked field changed**; the whole batch runs in one transaction. | Run `npm run sync` twice → 2nd run reports `0 inserted, 0 updated, N unchanged`. |
+| **Structured summary (governance)** | `SyncSummary` reports `fetched · inserted · updated · unchanged · skipped · errors · apiCalls · capped`. | sync output + `SyncSummary` type. |
+| **Cap reporting** | If `MAX_PAGES` is hit, the summary carries `capped: true` and stdout warns. | `MAX_PAGES=1 npm run sync` → warning printed. |
 | **Reproducible UPDATE path** | See below. | `updated: 1` after mutating a row. |
-| **Tool input validated** | `zod`: `limit` is integer 1–50, default 10. Garbage → clear error. | `npm run tool:args getTopRepos --limit 999` → rejected. |
+| **Tool input validated** | `zod`: `limit` is integer 1–50, default 10. Garbage → clear error. | `npm run tool -- getTopRepos --limit 999` → rejected. |
 | **Bounded JSON output** | `getTopRepos` returns a fixed shape: `{status, lastSyncAt, count, repos:[{name,fullName,stars,forks,language,pushedAt,htmlUrl}]}`. | `npm run tool`. |
 | **`lastSyncAt`** | Stored in `sync_meta`, returned on every tool call with `status:"ok"`. | tool output. |
 | **Honest empty case** | No sync yet → `{status:"empty", message:"...run sync...", repos:[]}`. | `rm -rf data && npm run tool`. |
@@ -110,11 +112,11 @@ tests/
 ### Demonstrating the UPDATE path
 
 ```bash
-npm run sync                                       # 107 inserted, 0 updated, 0 unchanged
+npm run sync                                       # N inserted, 0 updated, 0 unchanged
 node -e "const D=require('better-sqlite3');const db=new D('./data/repos.db');\
 const r=db.prepare('SELECT id FROM repos ORDER BY id LIMIT 1').get();\
 db.prepare('UPDATE repos SET stars=999999 WHERE id=?').run(r.id);console.log('mutated',r.id)"
-npm run sync                                       # 0 inserted, 1 updated, 106 unchanged
+npm run sync                                       # 0 inserted, 1 updated, N-1 unchanged
 ```
 
 The second sync detects that one row differs from GitHub and writes it back;
@@ -152,13 +154,55 @@ zero practical benefit here.
 GitHub, so it shouldn't require `GH_TOKEN`. Forcing it would make the MCP server
 unusable on a machine that only wants to read the store.
 
-### What I deliberately left out
+---
 
-- **Incremental sync (watermark)** — documented, not implemented. For the data
-  volumes here a full re-sync is cheap and simpler to reason about.
-- **HTTP/SSE MCP transport** — stdio is what local clients expect and needs no
-  port management.
-- **ORM** — one table; raw SQL is clearer than a model layer.
+## Governance
+
+The spec calls out security, privacy, and cost as a first-class axis. Here is
+the honest state of this project on each:
+
+- **Secrets & scopes (least privilege).** `GH_TOKEN` lives only in `.env`
+  (git-ignored, never committed) and is read via Node's `--env-file`. A classic
+  PAT with the `public_repo` scope is sufficient — no `repo` (private), no
+  `delete_repo`, no admin scopes. The read path (tool/MCP) doesn't read the
+  token at all (`loadReadonlyConfig`).
+- **PII.** Repositories expose no personal data beyond what's already public on
+  a GitHub profile (repo names, stars, primary language). We deliberately chose
+  repos over commits/issues precisely to avoid capturing emails and author
+  identities. No PII is stored or returned by the tool.
+- **Controlled cost / rate-limit etiquette.** The source is paginated
+  (`per_page=100`), capped by `MAX_PAGES` (default 50 → max 5000 repos per run).
+  Retries are bounded (`MAX_RETRIES=5`) with exponential backoff + jitter and
+  honor `Retry-After`. The sync reports `apiCalls` (total HTTP responses
+  including retries) so cost is auditable per run. The tool/MCP never calls the
+  API, so agent queries are free and unbounded.
+- **Auditing.** Every run emits structured JSON to stderr (per page, per retry,
+  and a `sync.done` line with the full `SyncSummary`). Upsert counts
+  (`inserted/updated/unchanged`) make every state change visible and
+  reproducible.
+- **Fallback / exit.** 401/403/404 fail immediately (no blind retries). A
+  page-level error aborts the whole run rather than persisting partial state —
+  the transaction is atomic, so the store either reflects a complete sync or
+  stays at the previous good state. `capped: true` in the summary signals when
+  the source had more data than we fetched.
+
+---
+
+## What I'd do with more time
+
+- **Incremental sync with a watermark** (`updated_at` cursor) to avoid
+  re-fetching unchanged repos on every run. Skipped now because full re-sync is
+  cheap at this volume; it would matter at thousands of repos.
+- **Streaming upserts per page** instead of buffering the whole run in memory —
+  relevant if we scale to large orgs (e.g. `microsoft`).
+- **HTTP/SSE MCP transport** for remote / hosted agents, with auth on the
+  transport. Stdio is right for local clients today.
+- **Output schema for the tool** — the SDK supports declaring an `outputSchema`
+  so the agent knows the exact return shape; nice for stricter clients.
+- **CI** (GitHub Actions): typecheck + tests on push, and a nightly sync smoke
+  test against a fixture.
+- **Observability**: structured logs → a sink (OTel/Loki) and a `/healthz` on
+  the last successful `lastSyncAt` to alert on stale data.
 
 ---
 
@@ -187,8 +231,18 @@ will call `getTopRepos` and answer from the local store.
 
 | Script | Action |
 |--------|--------|
-| `npm run sync` | Fetch + persist repos (idempotent). |
-| `npm run mcp` | Start MCP server over stdio. |
-| `npm run tool` | Run `getTopRepos` locally (limit 10), print JSON. |
-| `npm run tool:args ...` | Run a tool with custom args. |
+| `npm run sync` | Fetch + persist repos from GitHub (idempotent). |
+| `npm run mcp` | Start the MCP server over stdio. |
+| `npm run tool -- getTopRepos --limit 5` | Run `getTopRepos` locally and print JSON (limit 1–50). |
 | `npm test` | Run all tests (`node:test`). |
+
+---
+
+## Time spent
+
+Approximately **6–7 hours** of focused work: ~1h scoping/reading the spec and
+choosing the stack, ~3h implementation (http/github/store/sync/tool/mcp + tests),
+~1h verifying end-to-end against the real API and hardening (retry semantics,
+`capped`, `apiCalls`), and ~1–1.5h on documentation and the governance/decisions
+sections. Honest note: AI assistance compressed the typing, but the
+architecture decisions, scope cuts, and verification were manual.
